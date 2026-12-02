@@ -58,19 +58,27 @@ phone, for example with `adb install app/build/outputs/apk/debug/app-debug.apk`.
 1. Install the APK. If Google Play Protect blocks it, tap **More details** → **Install
    anyway**; if it offers no way round, turn off **Scan apps with Play Protect** in the
    Play Store's Play Protect settings for the install, then turn it back on.
-2. Open **Unicode Input** and tap **Open accessibility settings**. Choose **Unicode
-   Input** and turn it on. Android warns that the service can read your screen, because
+2. Open **Unicode Input**. A short setup walks you through the rest: tap **Open
+   Accessibility settings**, choose **Unicode Input** and turn it on. Android warns that the service can read your screen, because
    it reads the field you are typing in to find commands. It doesn't keep what you type,
    and sends nothing unless the build was given a diagnostics endpoint (see
    [Diagnostics](#diagnostics)).
 3. If the switch is greyed out ("Restricted setting"), go back to the app, tap **Open
-   app info**, tap **⋮** at the top right and choose **Allow restricted settings**. Then
+   App info**, tap **⋮** at the top right and choose **Allow restricted settings**. Then
    try step 2 again. Android 13 and later ask this for any app installed outside the
    Play Store.
-4. Type in the **Try it** box to check it works.
+4. Choose a start key, and try it in the box on the last step.
 
-The same screen chooses the symbol sets (one prover set, one emoji set, or None for
-either) and the replace method:
+## The app
+
+The main page is a **symbol finder**, like the macOS cheat sheets. Search by command
+(`to`), name (`arrow`, `integral`, `smile`) or the symbol itself (`ℕ`), or browse the
+categories of the active sets (Logic and sets, Arrows, Greek, … and the emoji
+categories). Tap a symbol to copy it; hold it to see every command that types it, its
+Unicode name and code point. The finder works even while the service is off.
+
+**Settings** (⚙) has the start key, suggestions, the symbol sets (one maths set, one
+emoji set, or Off for either), the replace method, updates and recent activity:
 
 - **Rewrite the field** (default) sets the field's whole text and puts the cursor back.
   It doesn't touch the clipboard.

@@ -28,6 +28,24 @@ object SymbolStore {
 
     @Volatile private var catalog: Catalog? = null
 
+    private val browseCache = HashMap<String, Browse>()
+
+    /** The finder's data for each active set, in catalog order. */
+    @Synchronized
+    fun activeBrowse(context: Context): List<Browse> =
+        catalog(context).activeSets(choices(context)).map { set ->
+            browseCache.getOrPut(set.id) { Browse.parse(asset(context, "Sets/browse/${set.id}.json")) }
+        }
+
+    private const val KEY_SETUP_DONE = "setup_done"
+
+    /** Whether the first-run setup has been completed (or skipped). */
+    fun setupDone(context: Context): Boolean = prefs(context).getBoolean(KEY_SETUP_DONE, false)
+
+    fun setSetupDone(context: Context, done: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SETUP_DONE, done).apply()
+    }
+
     fun catalog(context: Context): Catalog =
         catalog ?: Catalog.parse(asset(context, "Sets/catalog.json")).also { catalog = it }
 

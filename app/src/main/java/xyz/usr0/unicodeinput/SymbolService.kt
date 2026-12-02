@@ -62,7 +62,7 @@ class SymbolService : AccessibilityService() {
                 AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED,
                 AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
                     val node = event.source
-                    if (node != null && node.isEditable) suggest(node)
+                    if (node != null && node.isEditable && !isOwnSearchField(node)) suggest(node)
                     else if (node != null && panel.isShowing && !fieldStillFocused()) hidePanel("field_unfocused", event)
                 }
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
@@ -78,6 +78,7 @@ class SymbolService : AccessibilityService() {
     }
 
     private fun textChanged(event: AccessibilityEvent, node: AccessibilityNodeInfo) {
+        if (isOwnSearchField(node)) return hidePanel()
         if (event.addedCount > 0) expand(event, node)
         if (node.isEditable) suggest(node, fallbackCursor = event.fromIndex + event.addedCount)
     }
@@ -238,6 +239,11 @@ class SymbolService : AccessibilityService() {
         panel.hide()
         field = null
     }
+
+    /** This app's symbol search: commands typed there are search terms, not to be replaced. */
+    private fun isOwnSearchField(node: AccessibilityNodeInfo): Boolean =
+        node.packageName == packageName &&
+            node.contentDescription?.toString() == xyz.usr0.unicodeinput.ui.SEARCH_FIELD_LABEL
 
     /** Whether the field the list belongs to still has input focus. */
     private fun fieldStillFocused(): Boolean {

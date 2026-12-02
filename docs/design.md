@@ -12,6 +12,22 @@ So the macOS `Composer` (a key-by-key state machine) becomes `Expander`: given t
 field's text and the cursor, decide whether the character just typed ends a command, and
 what to replace.
 
+## The app's screens (`ui/`)
+
+Three Compose (Material 3) screens, switched in `MainActivity`:
+
+- **Finder** (main page): search and browse the active sets' symbols; tap copies, hold
+  shows details. The categories and Unicode names come from the macOS cheat-sheet
+  generator: `scripts/export-browse.py` calls its `prover_entries` / `emoji_entries` and
+  writes `assets/Sets/browse/<set>.json` (run by `sync-sets.sh`). `SymbolSearch` ranks
+  an exact command, then command prefixes, the symbol, names, and command substrings;
+  search results are grouped per set so "arrow" doesn't bury maths arrows under emoji.
+  The service ignores the search field (its accessibility label), so `\to` typed there
+  stays a search term.
+- **Settings**: grouped like Android's Settings.
+- **Setup**: turn on, start key, try it. Shown on first launch unless the service is
+  already on, and from "Turn on" / "Set up again".
+
 ## Start key (`Leader`)
 
 `\` (default, as on macOS), `,,` or `;`, chosen in the app. Reaching `\` on Gboard takes
