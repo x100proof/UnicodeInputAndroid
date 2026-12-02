@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Unicode Input</string>
+    <string name="service_description">Type a backslash command such as \\to or \\all, then Space, in any app, and Unicode Input replaces it with its symbol (→, ∀). It reads the text field you are typing in only to find these commands; it does not store or send what you type.</string>
+</resources>

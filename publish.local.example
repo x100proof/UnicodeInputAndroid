@@ -1,0 +1,5 @@
+# Copy to publish.local (not committed) and fill in. Sourced by publish.sh.
+SERVE_DIR="$HOME/www/unicodeinput"                 # where APKs + latest.json are written
+BASE_URL="https://example.org/unicodeinput"        # the URL SERVE_DIR is served at
+DEVLOG_URL=""                                       # optional diagnostics endpoint
+ANDROID_ENV_SCRIPT=""                               # optional: script setting JAVA_HOME / SDK
