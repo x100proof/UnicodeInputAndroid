@@ -125,4 +125,21 @@ object Expander {
         for (i in start + leader.length until end) if (text[i].isWhitespace()) return null
         return start
     }
+
+    /**
+     * Where the new text ends in [after], found by comparing it with [before]: after a
+     * key is typed, that's the cursor. Used because some apps (web views) report a stale
+     * cursor or wrong change positions. The prefix is matched first, so a key typed next
+     * to the same character (`,` after `,`) counts as the later one, where the cursor is.
+     */
+    fun changeEnd(before: CharSequence, after: CharSequence): Int {
+        var prefix = 0
+        val max = minOf(before.length, after.length)
+        while (prefix < max && before[prefix] == after[prefix]) prefix++
+        var suffix = 0
+        while (suffix < max - prefix &&
+            before[before.length - 1 - suffix] == after[after.length - 1 - suffix]
+        ) suffix++
+        return after.length - suffix
+    }
 }

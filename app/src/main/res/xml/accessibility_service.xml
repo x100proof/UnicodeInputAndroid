@@ -2,12 +2,13 @@
 <!-- Text changes drive replacements; text, cursor and focus changes drive the suggestion
      list; window changes hide it when the user leaves the app. flagIncludeNotImportantViews:
      some apps mark their text fields not important for accessibility, which would hide
-     them from the service. notificationTimeout 0 so
+     them from the service. flagRetrieveInteractiveWindows: to find the keyboard's window,
+     which the list must stay above. notificationTimeout 0 so
      no keystroke is coalesced away. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeViewTextChanged|typeViewTextSelectionChanged|typeViewFocused|typeWindowStateChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagDefault|flagIncludeNotImportantViews"
+    android:accessibilityFlags="flagDefault|flagIncludeNotImportantViews|flagRetrieveInteractiveWindows"
     android:notificationTimeout="0"
     android:canRetrieveWindowContent="true"
     android:isAccessibilityTool="false"

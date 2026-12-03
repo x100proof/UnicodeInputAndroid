@@ -123,4 +123,10 @@ class ExpanderTest {
         assertEquals(null, Expander.find("\\to ", 0, table))
         assertEquals(null, Expander.find("\\to ", 9, table))
     }
+
+    @Test fun changeEndAtTheEnd() = assertEquals(4, Expander.changeEnd(",,U", ",,U "))
+    @Test fun changeEndInTheMiddle() = assertEquals(7, Expander.changeEnd("ab ,,U cd", "ab ,,Ux cd"))
+    @Test fun changeEndAfterRepeatedChar() = assertEquals(3, Expander.changeEnd("a,b", "a,,b"))
+    @Test fun changeEndAfterDelete() = assertEquals(2, Expander.changeEnd("abcd", "abd"))
+    @Test fun changeEndOfReplacedWord() = assertEquals(5, Expander.changeEnd("x tha y", "x the y"))
 }

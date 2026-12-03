@@ -32,6 +32,15 @@ class SymbolService : AccessibilityService() {
     private var fieldPackage: CharSequence? = null
     /** The field the suggestions belong to, while they're showing. */
     private var field: AccessibilityNodeInfo? = null
+    /** The last field whose text changed, and its text then: what a change is measured against. */
+    private var seenNode: AccessibilityNodeInfo? = null
+    private var seenText: String? = null
+    /** Where the last change ended, by comparing texts, and when: see [suggest]. */
+    private var seenEnd: Int? = null
+    private var seenAt = 0L
+    /** Until when a replacement in a web editor is still running: its own changes are ignored. */
+    private var webBusyUntil = 0L
+    private val handler by lazy { android.os.Handler(mainLooper) }
 
     override fun onServiceConnected() {
         Diag.init(this)
@@ -62,7 +71,9 @@ class SymbolService : AccessibilityService() {
                 AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED,
                 AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
                     val node = event.source
-                    if (node != null && node.isEditable && !isOwnSearchField(node)) suggest(node)
+                    if (node != null && node.isEditable && !isOwnSearchField(node)) {
+                        if (!webBusy() && !staleSelection(node)) suggest(node)
+                    }
                     else if (node != null && panel.isShowing && !fieldStillFocused()) hidePanel("field_unfocused", event)
                 }
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
@@ -79,13 +90,42 @@ class SymbolService : AccessibilityService() {
 
     private fun textChanged(event: AccessibilityEvent, node: AccessibilityNodeInfo) {
         if (isOwnSearchField(node)) return hidePanel()
-        if (event.addedCount > 0) expand(event, node)
-        if (node.isEditable) suggest(node, fallbackCursor = event.fromIndex + event.addedCount)
+        val previous = if (node == seenNode) seenText else null
+        val text = node.text?.toString()
+        if (webBusy()) {
+            seenNode = node
+            seenText = text
+            seenEnd = null
+            return
+        }
+        // Where the change ended, from the texts themselves; apps' own reports of the
+        // cursor and of the change's position can't all be trusted (web views).
+        val diffEnd = if (previous != null && text != null) Expander.changeEnd(previous, text) else null
+        seenNode = node
+        seenText = text
+        seenEnd = diffEnd
+        seenAt = android.os.SystemClock.uptimeMillis()
+        if (event.addedCount > 0) expand(event, node, previous, diffEnd)
+        if (node.isEditable) suggest(node, diffEnd ?: (event.fromIndex + event.addedCount), event)
+    }
+
+    /**
+     * Web views send a selection event just after a text change, still with the cursor
+     * from before the key. That would hide the list the change just showed, so a cursor
+     * behind the change, right after it, in the unchanged field, is ignored.
+     */
+    private fun staleSelection(node: AccessibilityNodeInfo): Boolean {
+        val end = seenEnd ?: return false
+        if (node != seenNode || android.os.SystemClock.uptimeMillis() - seenAt > 500) return false
+        if (node.text?.toString() != seenText) return false
+        val c = cursor(node) ?: return false
+        return c < end
     }
 
     // --- Replacing a finished command --------------------------------------------
 
-    private fun expand(event: AccessibilityEvent, node: AccessibilityNodeInfo) {
+    /** [previous]: this field's text at its last change, if this service saw it. */
+    private fun expand(event: AccessibilityEvent, node: AccessibilityNodeInfo, previous: String?, diffEnd: Int?) {
         when {
             !node.isEditable -> return skipped(event, node, "not_editable")
             node.isPassword -> return
@@ -100,14 +140,23 @@ class SymbolService : AccessibilityService() {
         }
         // Several characters at once is a paste, dictation or a suggestion being
         // accepted: leave it alone, as the macOS version only reacts to typed keys.
-        val before = event.beforeText
-        if (before != null && text.length - before.length > 1) return skipped(event, node, "multi_char")
+        // The text seen at the last change comes first: web views (Chrome) report a
+        // beforeText that doesn't match, which made every key look like a paste.
+        val before = previous ?: event.beforeText
+        val grown = if (before != null) text.length - before.length else 0
+        if (grown >= 1) {
+            webEnter(node, text, grown, diffEnd)?.let { (at, cursor) ->
+                val expansion = Expander.find(text, at, SymbolStore.table, SymbolStore.leader(this))
+                if (expansion != null) return apply(node, text, cursor, expansion, "expand").let {}
+            }
+        }
+        if (grown > 1) return skipped(event, node, "multi_char")
 
         // Some apps send the change before moving the cursor past the new character, so
         // the node's cursor can be one behind. The event says where the typing ended too.
         val nodeCursor = cursor(node)
         val eventCursor = event.fromIndex + event.addedCount
-        for (cursor in listOfNotNull(nodeCursor, eventCursor).distinct()) {
+        for (cursor in listOfNotNull(diffEnd, nodeCursor, eventCursor).distinct()) {
             val expansion = Expander.find(text, cursor, SymbolStore.table, SymbolStore.leader(this)) ?: continue
             apply(node, text, cursor, expansion, "expand")
             return
@@ -159,6 +208,13 @@ class SymbolService : AccessibilityService() {
         val newText = StringBuilder(text)
             .replace(expansion.start, expansion.end, expansion.replacement).toString()
         val newCursor = expansion.cursorAfter(cursor)
+        // Web editors (CodeMirror and the like) keep their own copy of the text and put it
+        // back after SET_TEXT, though the action reports success. See [WebEdit].
+        if (isWebView(node)) {
+            lastWritten = null
+            webReplace(node, text, cursor, expansion, event)
+            return true
+        }
         val method = SymbolStore.method(this)
 
         lastWritten = newText
@@ -187,8 +243,12 @@ class SymbolService : AccessibilityService() {
 
     // --- Suggestions while typing -------------------------------------------------
 
-    /** [fallbackCursor]: where a text change ended, for apps that don't report a cursor. */
-    private fun suggest(node: AccessibilityNodeInfo, fallbackCursor: Int? = null) {
+    /**
+     * [typedEnd]: where a text change ended. After typing that's where the cursor is, and
+     * it's used before the node's cursor: web views report the cursor from before the
+     * key, so the list was always a key behind (hidden after `,,U`, shown after the space).
+     */
+    private fun suggest(node: AccessibilityNodeInfo, typedEnd: Int? = null, event: AccessibilityEvent? = null) {
         // Another editable view that doesn't have focus (a hidden search box, say) says
         // nothing about the field the list is showing for.
         val current = field
@@ -197,26 +257,63 @@ class SymbolService : AccessibilityService() {
         // Missing text or cursor isn't evidence the command is over (some apps leave them
         // out of cursor events): keep whatever is showing.
         val text = node.text?.toString() ?: return
-        val cursor = cursor(node) ?: fallbackCursor ?: return
         val leader = SymbolStore.leader(this)
-        val pending = Expander.pending(text, cursor, leader)
-        if (pending == null || pending.typed.isEmpty()) return hidePanel()
+        val end = typedEnd?.takeIf { it in 0..text.length }
+        val nodeCursor = cursor(node)
+        // The node's cursor only counts when it isn't behind the change (a stale cursor
+        // is); web views sometimes report a change that ends short of the cursor.
+        val tries = listOfNotNull(end, nodeCursor?.takeIf { end == null || it >= end }).distinct()
+        if (tries.isEmpty()) return
+        val (cursor, pending) = tries.firstNotNullOfOrNull { c ->
+            Expander.pending(text, c, leader)?.takeIf { it.typed.isNotEmpty() }?.let { c to it }
+        } ?: return run {
+            if (event != null) missed(event, text, leader, end, nodeCursor)
+            hidePanel()
+        }
 
         val candidates = SymbolStore.table.candidates(pending.typed)
         fieldPackage = node.packageName
         field = node
         val leaderAt = cursor - pending.typed.length - leader.chars.length
-        panel.show(leader.chars, pending.typed, candidates, anchor(node, leaderAt)) { picked ->
-            pick(node, picked)
+        panel.show(leader.chars, pending.typed, candidates, anchor(node, leaderAt), keyboardTop()) { picked ->
+            pick(node, picked, text, cursor)
         }
     }
 
-    /** A row was tapped: replace the command being typed with its symbol. */
-    private fun pick(node: AccessibilityNodeInfo, picked: Candidate) {
+    /**
+     * Logs a text change that showed no list although the leader is just before one of the
+     * cursors, which points at wrong positions from the app. Positions only, no text.
+     */
+    private fun missed(event: AccessibilityEvent, text: String, leader: Leader, end: Int?, nodeCursor: Int?) {
+        val near = listOfNotNull(end, nodeCursor).any { c ->
+            val from = maxOf(0, c - 12)
+            text.substring(from, minOf(c, text.length)).contains(leader.chars) &&
+                text.getOrNull(c - 1)?.isWhitespace() == false
+        }
+        if (!near) return
+        Diag.log(
+            "no_list",
+            "pkg" to event.packageName,
+            "end" to end,
+            "sel" to nodeCursor,
+            "from" to event.fromIndex,
+            "added" to event.addedCount,
+            "removed" to event.removedCount,
+            "len" to text.length,
+        )
+    }
+
+    /**
+     * A row was tapped: replace the command being typed with its symbol. [shownText] and
+     * [shownCursor]: the field when the list was shown.
+     */
+    private fun pick(node: AccessibilityNodeInfo, picked: Candidate, shownText: String, shownCursor: Int) {
         hidePanel()
         node.refresh()
         val text = node.text?.toString() ?: return
-        val cursor = cursor(node) ?: return
+        // While the text is unchanged, the cursor the list was worked out from stands:
+        // web views can report a stale one here, which replaced `,,` instead of `,,U`.
+        val cursor = if (text == shownText) shownCursor else cursor(node) ?: return
         val pending = Expander.pending(text, cursor, SymbolStore.leader(this)) ?: return
         apply(node, text, cursor, pending.accept(cursor, picked.symbol), "pick")
     }
@@ -255,6 +352,12 @@ class SymbolService : AccessibilityService() {
      * Where to put the list: the screen rectangle of the command's backslash at [index],
      * if the app reports character positions, else the field's own bounds.
      */
+    /** The top of the keyboard on screen, if one is showing. */
+    private fun keyboardTop(): Int? = runCatching {
+        windows.firstOrNull { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            ?.let { Rect().also(it::getBoundsInScreen).top }
+    }.getOrNull()
+
     private fun anchor(node: AccessibilityNodeInfo, index: Int): Rect {
         val key = AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY
         if (index >= 0 && key in node.availableExtraData) {
@@ -296,8 +399,16 @@ class SymbolService : AccessibilityService() {
 
     /** Select the command, paste the replacement over it, then put the cursor after it. */
     private fun paste(node: AccessibilityNodeInfo, expansion: Expansion, cursor: Int): Boolean {
+        if (!setClip(expansion.replacement)) return false
+        if (!select(node, expansion.start, expansion.end)) return false
+        if (!node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) return false
+        select(node, cursor, cursor)
+        return true
+    }
+
+    private fun setClip(text: String): Boolean {
         val clipboard = getSystemService(ClipboardManager::class.java) ?: return false
-        val clip = ClipData.newPlainText("Unicode Input", expansion.replacement)
+        val clip = ClipData.newPlainText("Unicode Input", text)
         if (Build.VERSION.SDK_INT >= 33) {
             // Keeps the symbol out of the system's clipboard preview.
             clip.description.extras = PersistableBundle().apply {
@@ -305,10 +416,77 @@ class SymbolService : AccessibilityService() {
             }
         }
         clipboard.setPrimaryClip(clip)
-        if (!select(node, expansion.start, expansion.end)) return false
-        if (!node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) return false
-        select(node, cursor, cursor)
         return true
+    }
+
+    /**
+     * Enter at the end of a line in a web editor: Chrome's text gains one or more line
+     * breaks (blank lines it otherwise leaves out can show up), next to the ones there.
+     * Returns where to look for a command (just after the first new line break) and where
+     * the cursor is, or null if the change isn't only line breaks.
+     */
+    private fun webEnter(node: AccessibilityNodeInfo, text: String, added: Int, changeEnd: Int?): Pair<Int, Int>? {
+        val end = changeEnd ?: return null
+        if (end > text.length) return null
+        // The new breaks can't be told apart from the ones already there, so the command
+        // is before the whole run, and the new breaks come straight after it.
+        var run = end
+        while (run > 0 && text[run - 1] == '\n') run--
+        if (end - run < added || !isWebView(node)) return null
+        return Pair(run + 1, run + added)
+    }
+
+    private fun webBusy() = android.os.SystemClock.uptimeMillis() < webBusyUntil
+
+    /**
+     * Replaces a command in a web editor (Chrome's engine: browsers, WebView apps such as
+     * Capacitor ones), one step at a time with pauses, as the editor applies each action
+     * a moment later. See [WebEdit] for why it works this way.
+     */
+    private fun webReplace(node: AccessibilityNodeInfo, text: String, cursor: Int, expansion: Expansion, event: String) {
+        webBusyUntil = android.os.SystemClock.uptimeMillis() + 3000
+        val cmd = text.substring(expansion.start, expansion.end)
+        fun finish(result: String) {
+            webBusyUntil = android.os.SystemClock.uptimeMillis() + WebEdit.STEP_MS * 3
+            Diag.log(event, "pkg" to node.packageName, "cls" to node.className, "cmd" to cmd,
+                "method" to "WEB", "ok" to (result == "ok"), "result" to result)
+        }
+        handler.postDelayed({
+            node.refresh()
+            val caret = node.textSelectionEnd
+            if (node.text?.toString() != text) return@postDelayed finish("text_changed")
+            if (caret < 0 || node.textSelectionStart != caret) return@postDelayed finish("no_caret")
+            val plan = WebEdit.plan(text, cursor, expansion, caret)
+                ?: return@postDelayed finish("no_plan")
+            // A paste reads the clipboard a moment after it's set, so setting it is a step too.
+            val steps = plan.flatMap { step ->
+                when (step) {
+                    is WebEdit.Step.Paste -> listOf(
+                        { setClip(step.text) },
+                        { node.performAction(AccessibilityNodeInfo.ACTION_PASTE) },
+                    )
+                    is WebEdit.Step.Select -> listOf({ select(node, step.start, step.end) })
+                }
+            }
+            fun run(i: Int) {
+                if (i == steps.size) return finish("ok")
+                if (!steps[i]()) return finish("step_${i}_failed")
+                handler.postDelayed({ run(i + 1) }, WebEdit.STEP_MS)
+            }
+            run(0)
+        }, WebEdit.STEP_MS)
+    }
+
+    /** Whether [node] is web content: Chrome marks its nodes, else look for a WebView above. */
+    private fun isWebView(node: AccessibilityNodeInfo): Boolean {
+        if (node.extras?.containsKey("AccessibilityNodeInfo.chromeRole") == true) return true
+        var p = node.parent
+        var depth = 0
+        while (p != null && depth++ < 40) {
+            if (p.className?.toString() == "android.webkit.WebView") return true
+            p = p.parent
+        }
+        return false
     }
 
     private fun select(node: AccessibilityNodeInfo, start: Int, end: Int): Boolean {

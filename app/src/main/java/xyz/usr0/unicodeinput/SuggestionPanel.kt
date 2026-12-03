@@ -24,8 +24,8 @@ import android.widget.TextView
  * highlighted. Tapping a row inserts that symbol.
  *
  * It is an accessibility overlay window that never takes focus, so the keyboard stays up
- * and the field keeps the cursor. It sits just above the line being typed on (the
- * keyboard is usually below), or below the line when there is no room above.
+ * and the field keeps the cursor. It sits just above the line being typed on, or below
+ * it when there is no room above, and never over the keyboard: see [place].
  */
 class SuggestionPanel(private val service: AccessibilityService) {
     private val wm = service.getSystemService(WindowManager::class.java)
@@ -38,24 +38,41 @@ class SuggestionPanel(private val service: AccessibilityService) {
      * Shows [candidates] for the command [typed], anchored to [anchor] (the screen
      * rectangle of the command's first character, or of the field if the app doesn't say
      * where its characters are). Commands are shown starting with [leader], the key that
-     * starts them. [onPick] is called with the tapped candidate.
+     * starts them. [onPick] is called with the tapped candidate. [keyboardTop]: the top of
+     * the keyboard on screen, if one is up.
      */
-    fun show(leader: String, typed: String, candidates: List<Candidate>, anchor: Rect, onPick: (Candidate) -> Unit) {
+    fun show(
+        leader: String,
+        typed: String,
+        candidates: List<Candidate>,
+        anchor: Rect,
+        keyboardTop: Int?,
+        onPick: (Candidate) -> Unit,
+    ) {
         val colors = Colors(service.resources.configuration)
-        val view = build(leader, typed, candidates, colors, onPick)
-
         val screen = service.resources.displayMetrics
         val maxWidth = (screen.widthPixels * 0.9f).toInt()
-        view.measure(
-            View.MeasureSpec.makeMeasureSpec(maxWidth, View.MeasureSpec.AT_MOST),
-            View.MeasureSpec.makeMeasureSpec(screen.heightPixels, View.MeasureSpec.AT_MOST),
-        )
-        val w = view.measuredWidth
-        val h = view.measuredHeight
+        fun measured(rows: Int) = build(leader, typed, candidates, colors, rows, onPick).apply {
+            measure(
+                View.MeasureSpec.makeMeasureSpec(maxWidth, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(screen.heightPixels, View.MeasureSpec.AT_MOST),
+            )
+        }
         val gap = dp(6)
+        val top = statusBarHeight()
+        val bottom = (keyboardTop ?: screen.heightPixels).coerceAtMost(screen.heightPixels) - gap
+        var view = measured(VISIBLE_ROWS)
+        val minRoom = dp(ROW_DP) * 2
+        var (y, room) = place(anchor.top, anchor.bottom, view.measuredHeight, top, bottom, gap, minRoom)
+        if (room < view.measuredHeight) {
+            // No room for the whole list on either side: show fewer rows (it scrolls).
+            val over = view.measuredHeight - room
+            val rows = (VISIBLE_ROWS - (over + dp(ROW_DP) - 1) / dp(ROW_DP)).coerceAtLeast(1)
+            view = measured(rows)
+            y = place(anchor.top, anchor.bottom, view.measuredHeight, top, bottom, gap, minRoom).first
+        }
+        val w = view.measuredWidth
         val x = anchor.left.coerceIn(dp(4), (screen.widthPixels - w - dp(4)).coerceAtLeast(dp(4)))
-        val above = anchor.top - gap - h
-        val y = if (above >= statusBarHeight()) above else anchor.bottom + gap
 
         val params = WindowManager.LayoutParams(
             WRAP_CONTENT, WRAP_CONTENT,
@@ -81,7 +98,14 @@ class SuggestionPanel(private val service: AccessibilityService) {
         runCatching { wm.removeView(view) }
     }
 
-    private fun build(leader: String, typed: String, candidates: List<Candidate>, c: Colors, onPick: (Candidate) -> Unit): LinearLayout {
+    private fun build(
+        leader: String,
+        typed: String,
+        candidates: List<Candidate>,
+        c: Colors,
+        visibleRows: Int,
+        onPick: (Candidate) -> Unit,
+    ): LinearLayout {
         val panel = LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
@@ -102,9 +126,9 @@ class SuggestionPanel(private val service: AccessibilityService) {
                 list.addView(row(leader, cand, highlighted = exact && i == 0, c) { onPick(cand) })
             }
             val rowsShown = minOf(candidates.size, MAX_ROWS)
-            val visible = minOf(rowsShown, VISIBLE_ROWS)
+            val visible = minOf(rowsShown, visibleRows)
             panel.addView(ScrollView(service).apply {
-                isVerticalScrollBarEnabled = rowsShown > VISIBLE_ROWS
+                isVerticalScrollBarEnabled = rowsShown > visible
                 addView(list)
             }, LinearLayout.LayoutParams(MATCH_PARENT, visible * dp(ROW_DP)))
         }
@@ -175,6 +199,41 @@ class SuggestionPanel(private val service: AccessibilityService) {
     companion object {
         /** Rows built at most; past this the footer's count says there are more. */
         const val MAX_ROWS = 50
+
+        /**
+         * Where the list of [height] goes between [top] and [bottom] (the status bar and
+         * the keyboard): above the anchor if it fits, else below, else on the roomier side.
+         * Less room than [minRoom] on both sides means the anchor fills the space.
+         * Returns its y and the height there is room for. An anchor that's under the
+         * keyboard (the whole field, when the app doesn't say where characters are)
+         * counts as sitting on the keyboard's edge.
+         */
+        fun place(
+            anchorTop: Int,
+            anchorBottom: Int,
+            height: Int,
+            top: Int,
+            bottom: Int,
+            gap: Int,
+            minRoom: Int = 0,
+        ): Pair<Int, Int> {
+            val aTop = anchorTop.coerceIn(top, bottom)
+            val aBottom = anchorBottom.coerceIn(aTop, bottom)
+            val above = (aTop - gap - top).coerceAtLeast(0)
+            val below = (bottom - aBottom - gap).coerceAtLeast(0)
+            return when {
+                height <= above -> Pair(aTop - gap - height, height)
+                height <= below -> Pair(aBottom + gap, height)
+                // The anchor fills the space (a tall field): over the field, just above
+                // the keyboard, since covering some of the field can't be helped.
+                above < minRoom && below < minRoom -> {
+                    val h = minOf(height, bottom - top)
+                    Pair(bottom - h, h)
+                }
+                above >= below -> Pair(top, above)
+                else -> Pair(aBottom + gap, below)
+            }
+        }
         /** Rows visible before the list scrolls (the macOS panel shows 8). */
         const val VISIBLE_ROWS = 5
         const val ROW_DP = 44

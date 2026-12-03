@@ -61,6 +61,15 @@ Apps differ in what their fields tell accessibility services, so the service is 
 - The node's cursor can lag one character behind the change in some apps, so both it and
   the event's `fromIndex + addedCount` are tried.
 - `ACTION_SET_TEXT` refused: fall back to pasting (logged as `SET_TEXT>PASTE`).
+- Web editors (Chrome, and WebView apps such as Capacitor ones) get their own path,
+  `WebEdit` (logged as `WEB`). Their editors undo `ACTION_SET_TEXT`. Chrome's text for a
+  one-block-per-line editor (CodeMirror) leaves out blank lines, while its cursor
+  positions count them, so positions are counted back from the node's own cursor. A line's
+  end can't be selected (it lands on the next line), so a command finishing there gets a
+  space typed after it first, left at the line's end. Each step waits 120 ms (60 ms
+  sometimes lost a step on the emulator), since the editor applies actions late and a
+  paste reads the clipboard late. Enter at a line's end shows up as one or more line
+  breaks added at once (blank lines appear in Chrome's text), not as a typed character.
 
 When a trigger (Space, newline, `\`) is typed after a backslash and nothing is replaced,
 the service logs a `skip` event with a reason (`no_source`, `not_editable`, `hint`,
@@ -85,6 +94,12 @@ The macOS `CandidatePanel`, as a `TYPE_ACCESSIBILITY_OVERLAY` window with
   layers) or this app (its own list window). Hides for those outside reasons are logged
   as `panel_hidden` with the reason and the package that caused them.
   (Fixed 2026-12-02: in the Claude app the list flashed and vanished.)
+- **Where.** Above the line being typed on, else below it, and always between the status
+  bar and the keyboard's window (found with `flagRetrieveInteractiveWindows`); with too
+  little room on either side it shows fewer rows. When the app doesn't say where its
+  characters are, the anchor is the whole field; a field reaching under the keyboard
+  counts as ending at its edge, and one filling the screen gets the list just above the
+  keyboard. (Fixed 2026-12-03: the list could sit on the keyboard.)
 - **What.** `SymbolTable.candidates(typed)`: shortest first, so an exact match is the
   first row and is highlighted. At most 50 rows are built, 5 visible, then it scrolls.
   The footer gives the macOS states: "Space inserts ∀", "Not a command yet", "No command
