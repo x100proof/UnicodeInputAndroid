@@ -62,3 +62,7 @@ JSON
 echo
 echo "published: $SERVE_DIR/$APK_NAME  (+ latest.apk, latest.json)"
 echo "  install on the phone: $BASE_URL/latest.apk"
+
+# Keep at most 10 published APKs for this app (oldest deleted); see the shared script.
+PRUNE="$HOME/code/empty-set-sysadmin/bin/prune-apks.sh"
+[ -x "$PRUNE" ] && "$PRUNE" "$SERVE_DIR" | sed "s/^/  /" || true
